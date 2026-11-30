@@ -1,0 +1,164 @@
+# este es para probar local
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "9000:9000"
+    volumes:
+      - ./nginx/templates/nginx.dev.conf.template:/etc/nginx/templates/nginx.dev.conf.template:ro
+      - ./nginx/entrypoint.sh:/entrypoint.sh:ro
+      - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
+    # Punto 9.3: se restringe explícitamente qué variable sustituye envsubst,
+    # para no vaciar las variables propias de nginx ($host, $remote_addr, etc.)
+    entrypoint: ["/bin/sh", "-c", "envsubst '${ALLOWED_INGEST_IP}' < /etc/nginx/templates/nginx.dev.conf.template > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'"]
+    environment:
+      ALLOWED_INGEST_IP: ${ALLOWED_INGEST_IP:-127.0.0.1}
+    networks:
+      - public
+      - internal
+    depends_on:
+      app:
+        condition: service_healthy
+    logging: *default-logging
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8000"
+      - "9000"
+    env_file:
+      - .env
+    environment:
+      REDIS_HOST: redis
+      TEMPORAL_HOST: temporal:7233
+      POSTGRES_HOST: postgres
+    networks:
+      - internal
+      - egress
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging: *default-logging
+    volumes:
+      - ./app:/app/app
+      - ./core:/app/core
+      - ./tools:/app/tools
+      - ./temp_workflows:/app/temp_workflows
+      - ./graph:/app/graph
+      - downloads_data:/downloads
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-proyect_framework}
+    volumes:
+      - postgres_data_dev:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - "--requirepass"
+      - "${REDIS_PASSWORD}"
+      - "--appendonly"
+      - "yes"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    env_file:
+      - .env
+    volumes:
+      - redis_data_dev:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  temporal:
+    image: temporalio/auto-setup:1.24
+    restart: unless-stopped
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD}
+      POSTGRES_SEEDS: postgres
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+    networks:
+      - internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "tctl", "--address", "temporal:7233", "cluster", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    restart: unless-stopped
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    networks:
+      - internal
+    depends_on:
+      temporal:
+        condition: service_healthy
+    logging: *default-logging
+
+networks:
+  public:
+    driver: bridge
+  internal:
+    driver: bridge
+  egress:
+    driver: bridge
+
+volumes:
+  postgres_data_dev:
+  redis_data_dev:
+  downloads_data:

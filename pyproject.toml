@@ -1,0 +1,17 @@
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+# E, F = bugs reales (imports/variables sin usar, sintaxis, etc.) -- bloquean el CI.
+# N (pep8-naming) se deja fuera del select por ahora: el código heredado usa
+# PascalCase en nombres de clase/módulo (Class_Start, Sql_Data.py, etc. --
+# ver punto 7.1 de la revisión). Renombrar todo implica tocar decenas de
+# imports en todo el proyecto; se documenta como deuda técnica pendiente en
+# vez de mezclarlo silenciosamente con la corrección de bugs de esta entrega.
+select = ["E", "F"]
+ignore = ["E501"]

@@ -1,0 +1,10 @@
+**/.env
+.env.*
+!.env.example
+.git
+__pycache__
+downloads/
+nginx/certs/
+tests/
+.pytest_cache/
+.ruff_cache/

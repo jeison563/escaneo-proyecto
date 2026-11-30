@@ -1,0 +1,115 @@
+# esto genera los certificados de ssl_certificate y ssl_certificate_key:
+#
+# openssl req -x509 -nodes -newkey rsa:2048 \
+#   -keyout nginx/certs/server.key -out nginx/certs/server.crt \
+#   -days 825 -subj "/CN=ingest.miempresa.internal"
+
+user nginx;
+worker_processes auto;
+
+events {
+    worker_connections 1024;
+}
+
+stream {
+    # Punto 1.7: el límite por-IP real se aplica AQUÍ (nginx sí ve la IP real
+    # del cliente), no en la aplicación Python (que vería siempre la IP del
+    # propio nginx si el límite se aplicara después del proxy).
+    limit_conn_zone $binary_remote_addr zone=perip:10m;
+
+    server {
+        listen 9000 ssl;
+        ssl_certificate     /etc/nginx/certs/server.crt;
+        ssl_certificate_key /etc/nginx/certs/server.key;
+
+        limit_conn perip 10;
+
+        allow ${ALLOWED_INGEST_IP};
+        deny all;
+
+        proxy_pass app:9000;
+        proxy_timeout 130s;
+        proxy_connect_timeout 10s;
+    }
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    sendfile        on;
+    keepalive_timeout 65;
+
+    access_log /var/log/nginx/access.log;
+    error_log  /var/log/nginx/error.log warn;
+
+    server_tokens off;
+    client_max_body_size 10M;
+
+    # Punto 9.3: resolución DNS dinámica (Docker DNS interno) para que nginx
+    # no quede apuntando a una IP vieja del contenedor 'app' tras un redeploy.
+    resolver 127.0.0.11 valid=10s;
+
+    # Punto 5.3: límite de velocidad para la ruta protegida con basic auth
+    # (mitiga fuerza bruta de contraseñas contra la UI de Temporal).
+    limit_req_zone $binary_remote_addr zone=temporal_auth:10m rate=5r/m;
+
+    server {
+        listen 80 default_server;
+        server_name _;
+
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+        location / {
+            set $backend_app app;
+            proxy_pass http://$backend_app:8000;
+            proxy_http_version 1.1;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+
+            proxy_read_timeout 60s;
+            proxy_connect_timeout 10s;
+        }
+
+        location /health {
+            set $backend_app app;
+            proxy_pass http://$backend_app:8000/health;
+            access_log off;
+        }
+
+        # Temporal UI, protegido con autenticación básica + rate limit,
+        # bajo una ruta distinta.
+        location /temporal/ {
+            limit_req zone=temporal_auth burst=3;
+
+            auth_basic "Acceso restringido";
+            auth_basic_user_file /etc/nginx/.htpasswd;
+
+            rewrite ^/temporal/(.*)$ /$1 break;
+
+            set $backend_ui temporal-ui;
+            proxy_pass http://$backend_ui:8080;
+            proxy_http_version 1.1;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+        }
+    }
+}
+
+# Cómo generar nginx/.htpasswd (comando, no archivo de contenido fijo):
+#   sudo apt-get install apache2-utils
+#   htpasswd -c ./nginx/.htpasswd admin

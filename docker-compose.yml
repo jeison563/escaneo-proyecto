@@ -1,0 +1,182 @@
+# este es para producción
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  # ===================== REVERSE PROXY (único punto expuesto) =====================
+  nginx:
+    image: nginx:1.27-alpine
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    volumes:
+      - ./nginx/templates/nginx.conf.template:/etc/nginx/templates/nginx.conf.template:ro
+      - ./nginx/entrypoint.sh:/entrypoint.sh:ro
+      - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    environment:
+      ALLOWED_INGEST_IP: ${ALLOWED_INGEST_IP}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "9000:9000"
+    networks:
+      - public
+      - internal
+    depends_on:
+      app:
+        condition: service_healthy
+    logging: *default-logging
+
+  # ===================== APP =====================
+  app:
+    # Punto 9.8: imagen parametrizada por tag (SHA del commit), no "latest".
+    image: ghcr.io/${IMAGE_REPO:-TU_USUARIO/TU_REPOSITORIO}:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    expose:
+      - "8000"
+      - "9000"
+    env_file:
+      - .env
+    volumes:
+      - downloads_data:/downloads
+    environment:
+      REDIS_HOST: redis
+      TEMPORAL_HOST: temporal:7233
+      POSTGRES_HOST: postgres
+    networks:
+      - internal
+      - egress
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging: *default-logging
+    # Punto 5.6: hardening del contenedor que ejecuta escáneres contra
+    # objetivos potencialmente hostiles.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
+    # Punto 9.6: margen para que shut_down() cierre sockets/subprocesos
+    # ordenadamente antes de que Docker mande SIGKILL.
+    stop_grace_period: 30s
+
+  # ===================== POSTGRES (sin puertos publicados) =====================
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-proyect_framework}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  # ===================== REDIS (con password, persistencia, límites) =====================
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - "--requirepass"
+      - "${REDIS_PASSWORD}"
+      - "--appendonly"
+      - "yes"
+      - "--appendfsync"
+      - "everysec"
+      - "--maxmemory"
+      - "512mb"
+      - "--maxmemory-policy"
+      - "noeviction"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    env_file:
+      - .env
+    volumes:
+      - redis_data:/data
+    networks:
+      - internal
+    healthcheck:
+      # Punto 5.10: sin -a visible en la lista de procesos; REDISCLI_AUTH
+      # lo provee de forma invisible para redis-cli.
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  # ===================== TEMPORAL (sin puertos publicados) =====================
+  temporal:
+    image: temporalio/auto-setup:1.24
+    restart: unless-stopped
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD}
+      POSTGRES_SEEDS: postgres
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+    networks:
+      - internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "tctl", "--address", "temporal:7233", "cluster", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  # ===================== TEMPORAL UI (solo vía nginx, con autenticación) =====================
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    restart: unless-stopped
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    networks:
+      - internal
+    depends_on:
+      temporal:
+        condition: service_healthy
+    logging: *default-logging
+
+networks:
+  public:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+  egress:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  downloads_data:
