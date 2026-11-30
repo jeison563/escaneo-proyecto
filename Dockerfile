@@ -17,14 +17,15 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /tools && \
-    curl -fsSL "https://github.com/owasp-amass/amass/releases/download/v${AMASS_VERSION}/amass_linux_amd64.zip" \
-    -o /tmp/amass.zip && \
-    curl -fsSL "https://github.com/owasp-amass/amass/releases/download/v${AMASS_VERSION}/checksums.txt" \
+    curl -fsSL "https://github.com/owasp-amass/amass/releases/download/v${AMASS_VERSION}/amass_linux_amd64.tar.gz" \
+    -o /tmp/amass.tar.gz && \
+    curl -fsSL "https://github.com/owasp-amass/amass/releases/download/v${AMASS_VERSION}/amass_checksums.txt" \
     -o /tmp/amass_checksums.txt && \
-    grep "amass_linux_amd64.zip" /tmp/amass_checksums.txt | sed 's|amass_linux_amd64.zip|/tmp/amass.zip|' | sha256sum --check --status && \
-    unzip /tmp/amass.zip -d /tmp/amass && \
+    grep "amass_linux_amd64.tar.gz" /tmp/amass_checksums.txt | sed 's|amass_linux_amd64.tar.gz|/tmp/amass.tar.gz|' | sha256sum --check --status && \
+    mkdir -p /tmp/amass && \
+    tar -xzf /tmp/amass.tar.gz -C /tmp/amass && \
     find /tmp/amass -type f -name amass -exec cp {} /tools/amass \; && \
-    rm -rf /tmp/amass.zip /tmp/amass_checksums.txt /tmp/amass && \
+    rm -rf /tmp/amass.tar.gz /tmp/amass_checksums.txt /tmp/amass && \
     chmod 755 /tools/amass
 
 RUN curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_amd64.zip" \
