@@ -51,7 +51,9 @@ LABEL org.opencontainers.image.version="1.0"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/tools:/home/app/.local/bin:${PATH}"
+    PATH="/tools:/home/app/.local/bin:${PATH}" \
+    PYTHONPATH="/home/app/.local/lib/python3.12/site-packages" \
+    HOME="/home/app"
 
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
     apt-get install -y --no-install-recommends \
