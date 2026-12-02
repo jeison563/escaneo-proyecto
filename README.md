@@ -1,133 +1,208 @@
-# Proyecto de reconocimiento — versión corregida
+# Proyecto de reconocimiento — guía de uso
 
-Este repositorio contiene el código con **todas** las correcciones de la
-revisión aplicadas e integradas entre sí (no son parches aislados: por
-ejemplo, el nuevo `_nmap.py` ya asume la estructura plana que `_filtro.py`
-espera, y `Workflow_.py` ya usa el cliente único de `temporal_client_factory.py`).
+## 1. Requisitos antes de empezar
 
-## Verificación realizada antes de la entrega
+- Docker y Docker Compose instalados en la VM.
+- El repositorio clonado:
+  ```bash
+  git clone https://github.com/TU_USUARIO/TU_REPOSITORIO.git
+  cd TU_REPOSITORIO
+  ```
+- Un archivo `.env` creado a partir de `.env.example`, con tus propios secretos:
+  ```bash
+  cp .env.example .env
+  python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # corre 3 veces
+  nano .env
+  ```
+  Como mínimo, completa: `SOCKET_AUTH_TOKEN`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`,
+  y pon `ALLOWED_INGEST_IP=127.0.0.1` si vas a probar desde la misma VM.
 
-No se pudo ejecutar el stack completo (Docker no está disponible en el
-entorno donde se generó esta entrega), pero sí se verificó, con las
-herramientas reales (no simuladas):
+- El archivo de autenticación de la UI de Temporal:
+  ```bash
+  sudo apt install -y apache2-utils
+  htpasswd -c nginx/.htpasswd admin
+  ```
 
-- **Sintaxis**: los 34 archivos `.py` compilan sin errores (`py_compile`).
-- **Lint**: `ruff check` (reglas E, F — bugs reales) pasa sin errores.
-- **Imports reales**: cada módulo de `core/`, `tools/`, `graph/`,
-  `temp_workflows/` y `app/` se importó con las dependencias reales
-  instaladas (FastAPI, SQLAlchemy, Temporal SDK, LangGraph, dnspython,
-  xmltodict, redis-py), sin mocks.
-- **Grafo de LangGraph**: `graph_config.config_grafo()` compila
-  correctamente con el edge combinado `["nmap","nuclei"] -> "filtro"`.
-- **FastAPI**: la app se instancia y solo expone `/health` (sin
-  `/docs`/`/redoc`/`/openapi.json`, punto 5.3).
-- **Servidor de sockets real**: se abrió un servidor TCP real en
-  `127.0.0.1` y se probaron conexiones reales (token válido/inválido,
-  header no numérico, dominio válido) contra `handle_client`.
-- **Subprocesos reales**: `run_cmd` se probó con procesos reales
-  (`echo`, `sleep` con timeout) para confirmar que mata el proceso sin
-  doble-kill.
-- **Lógica de negocio con datos simulados** (sin red/BD real):
-  - `_filtro.py` con resultados de nmap/nuclei sintéticos → confirma
-    estructura plana (1.3), detección de login por segmento exacto (1.12)
-    y escritura atómica del JSON (9.1).
-  - `_nmap.py` con `scanner_una_ip` mockeado → confirma deduplicación por
-    IP única (4.1) y reparto correcto a los dominios que comparten CDN.
-  - `_nuclei.py` con `_escanear_lote` mockeado → confirma que "sin
-    hallazgos" no es un fallo (1.5) pero "todos los lotes fallaron" sí
-    lo es, y que la atribución de hallazgos es por host exacto, no por
-    prefijo de cadena (1.6).
-- **YAML/TOML**: `docker-compose.yml`, `docker-compose.dev.yml`,
-  `ci-cd.yml` y `pyproject.toml` se parsearon sin errores.
-- **nginx**: verificación estructural de balance de llaves y terminadores
-  de directiva en ambos templates (no se pudo correr `nginx -t` real sin
-  Docker).
+---
 
-Lo que **no** se pudo probar en este entorno (requiere Docker/red externa
-o secretos reales) y debes validar tú antes de desplegar:
-- `docker compose config` / `docker compose up` del stack completo.
-- `nginx -t` real contra los binarios de nginx.
-- Flujo end-to-end contra Temporal/Postgres/Redis reales.
-- Las URLs y checksums de descarga de amass/nuclei en el `Dockerfile`
-  (verifica que correspondan a la versión exacta que quieres fijar).
-- El flag `-dir` de amass contra la versión 5.1.1 exacta (su CLI cambió
-  entre versiones mayores, según se señaló en el punto 3.8 de la revisión).
-
-## Arranque local (desarrollo)
+## 2. Levantar el sistema (modo test/desarrollo)
 
 ```bash
-cp .env.example .env
-# Edita .env: genera tus propios secretos con:
-#   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
-# Configura DOMINIOS_AUTORIZADOS con los dominios que SÍ tienes permiso
-# de escanear (punto 5.8) -- si lo dejas vacío, no hay restricción de alcance.
-
-# Genera el htpasswd para la UI de Temporal:
-htpasswd -c nginx/.htpasswd admin
-
-# Si quieres TLS en el stream de ingesta (recomendado, ver punto 5.5):
-openssl req -x509 -nodes -newkey rsa:2048 \
-  -keyout nginx/certs/server.key -out nginx/certs/server.crt \
-  -days 825 -subj "/CN=ingest.local"
-
-python3 -m core.CLI local_up
-# o directamente:
 docker compose -f docker-compose.dev.yml up -d --build --wait
 ```
 
-## Tests
-
+Verificar que todo está sano:
 ```bash
-pip install -r requirements-dev.txt
-pytest -v
+docker compose -f docker-compose.dev.yml ps
+```
+Deberías ver `nginx`, `app`, `postgres`, `redis`, `temporal` y `temporal-ui` en estado
+`Up` / `healthy`.
+
+Ver logs en vivo (útil para depurar):
+```bash
+docker compose -f docker-compose.dev.yml logs -f app
 ```
 
-## Mapa de correcciones por archivo
+---
 
-| Archivo | Puntos de la revisión corregidos |
+## 3. Mandar un dominio a escanear
+
+Crea `enviar_dominio.py` en la raíz del proyecto:
+
+```python
+import socket, sys
+
+TOKEN = b"PON_AQUI_TU_SOCKET_AUTH_TOKEN"   # el mismo valor exacto que en .env
+dominio = sys.argv[1].encode() if len(sys.argv) > 1 else b"ejemplo.com"
+
+sock = socket.create_connection(("localhost", 9000))
+sock.sendall(TOKEN)
+sock.sendall(f"{len(dominio):08d}".encode())
+sock.sendall(dominio)
+print(sock.recv(1024).decode())
+sock.close()
+```
+
+Y ejecútalo:
+```bash
+python3 enviar_dominio.py tudominio-autorizado.com
+```
+
+Respuesta esperada:
+```
+dominio recibido correctamente: tudominio-autorizado.com
+```
+
+> **Importante:** solo escanea dominios que seas dueño o tengas autorización
+> explícita de escanear. Puedes restringir qué dominios se aceptan con la
+> variable `DOMINIOS_AUTORIZADOS` en el `.env` (separados por comas).
+> Para pruebas sin un dominio propio, `scanme.nmap.org` es un dominio público
+> pensado específicamente para practicar escaneos de forma legal.
+
+---
+
+## 4. Ver el progreso y el resultado
+
+**UI de Temporal** (progreso del workflow en vivo):
+```
+http://localhost/temporal/
+```
+(usuario/contraseña: los que creaste con `htpasswd`)
+
+**Resultado como JSON, formateado:**
+```bash
+docker compose -f docker-compose.dev.yml exec app cat /downloads/tudominio.json | python3 -m json.tool
+```
+
+**Resultado en Postgres:**
+```bash
+docker compose -f docker-compose.dev.yml exec postgres \
+  psql -U app_user -d proyect_framework -c "SELECT domain, updated_at FROM salida_final_dominio;"
+```
+
+---
+
+## 5. Comandos útiles del día a día
+
+| Quiero... | Comando |
 |---|---|
-| `core/config.py` | 6.2 (sin mkdir al importar), 8.1 (URL.create), 1.9 (config centralizada) |
-| `core/dominio_utils.py` | 1.9 (fullmatch, minúsculas, punycode) |
-| `core/red_utils.py` | 5.2 (filtro SSRF) |
-| `core/subprocess_utils.py` | 2.5 (run_cmd centralizado, sin doble-kill) |
-| `core/logging_config.py` | 8.2 (logging centralizado) |
-| `core/Sql_Data.py` | 6.5 (JSONB, índices, updated_at), 4.2 (UpsertMany) |
-| `core/redis_.py` | 3.7 (retry nativo, sin reconnect manual) |
-| `core/temporal_client_factory.py` | 2.3 (sin close() inexistente) |
-| `core/CLI.py` | 1.10 (--dev en todos los comandos), 9.9 (sin core.config) |
-| `app/socket_run.py` | 1.7, 2.4, 3.4, 5.7, 5.8, 5.9 |
-| `app/start.py` | 2.1 (supervisor con done_callback), 6.2, 6.6 |
-| `app/main.py` | 2.1 (health real), 5.3 (docs deshabilitados) |
-| `temp_workflows/ReconWorkflow_.py` | 1.2 (sin uuid4, referencia por nombre) |
-| `temp_workflows/activity.py` | 1.1 (heartbeat), 4.3 (resumen, no estado completo) |
-| `temp_workflows/Workflow_.py` | **3.1** (ACK al iniciar, el fix central), 2.2, 2.3, 2.6, 3.3, 3.6 |
-| `temp_workflows/create_temporal_client.py` | 6.6 (sin event innecesario) |
-| `graph/graph_config.py` | 1.13 (guardia real, edge combinado), 2.7 (log una sola vez) |
-| `tools/_amass.py` | 2.5, 3.5, 3.8 |
-| `tools/_resolver_dns.py` | 4.5, 5.2 |
-| `tools/_nmap.py` | **1.3** (nmaprun), 1.4 (zip correcto), 1.11, 3.3, **4.1** (por IP única) |
-| `tools/_nuclei.py` | **1.5** (sin hallazgos ≠ fallo), 1.6 (host exacto), 2.6, 3.3, 4.2, 4.4 |
-| `tools/_filtro.py` | 1.3, 1.12, 4.2, **9.1** (escritura atómica) |
-| `Dockerfile` | 9.1 (permisos /downloads), 4.4 (plantillas nuclei en build), 5.11 |
-| `docker-compose.yml` / `.dev.yml` | 5.4, 5.6, 9.4, 9.6, 9.7, 9.8 |
-| `nginx/templates/*.conf.template` | 1.7, 5.3, 5.5 (comentario), 9.3 |
-| `postgres-init/init-databases.sh` | 9.2 (--dbname) |
-| `.github/workflows/ci-cd.yml` | 8.5, 5.11, 9.5 |
-| `tests/*` | 7.4 |
+| Ver qué está corriendo | `docker compose -f docker-compose.dev.yml ps` |
+| Ver logs de un servicio | `docker compose -f docker-compose.dev.yml logs -f app` |
+| Ver uso de CPU/memoria | `docker stats` |
+| Entrar a un contenedor | `docker compose -f docker-compose.dev.yml exec app bash` |
+| Ver la config ya resuelta | `docker compose -f docker-compose.dev.yml config` |
+| Reiniciar solo un servicio | `docker compose -f docker-compose.dev.yml up -d nginx` |
+| Reconstruir tras cambiar el Dockerfile | `docker compose -f docker-compose.dev.yml up -d --build app` |
+| Apagar todo | `docker compose -f docker-compose.dev.yml down` |
+| Apagar y borrar datos (Postgres/Redis) | `docker compose -f docker-compose.dev.yml down -v` |
 
-## Pendiente de mayor alcance (no bloqueante, documentado conscientemente)
+---
 
-- **Punto 6.1** (actividades separadas por etapa en vez de una actividad
-  monolítica): no se aplicó en esta entrega porque implica reescribir
-  `ReconWorkflow` para orquestar `amass_activity`, `resolver_dns_activity`,
-  `nmap_activity`, `nuclei_activity` y `filtro_activity` por separado, y
-  registrar cada una en el worker — es el cambio de mayor alcance de toda
-  la revisión y conviene hacerlo en un PR propio, revisado aparte.
-- **Punto 7.1** (convención de nombres PascalCase → snake_case en todo el
-  proyecto): se dejó fuera del `select` de ruff a propósito (ver
-  `pyproject.toml`) porque tocar `Class_Start`, `Class_workflow`,
-  `Sql_Data.py`, etc. implica actualizar imports en decenas de archivos;
-  se referencia explícitamente para no mezclarlo con la corrección de bugs.
-- **Punto 5.6** (`read_only: true` en el contenedor `app`): se dejó en
-  `false` porque la app escribe en `/downloads` y archivos temporales;
-  activarlo requiere declarar esos paths como volúmenes/tmpfs aparte.
+## 6. Flujo para subir cambios a GitHub (desde tu PC)
+
+```bash
+cd TU_REPOSITORIO              # en tu PC
+git status                     # revisa qué archivos cambiaron
+git add .                      # o el archivo específico: git add Dockerfile
+git commit -m "describe aquí qué arreglaste o agregaste"
+git push origin main
+```
+
+Si `git push` falla con `rejected` o `non-fast-forward` (porque hay cambios en
+GitHub que tu PC no tiene):
+```bash
+git pull origin main --rebase
+git push origin main
+```
+
+**Antes de confirmar el `push`, verifica que no vayas a subir secretos:**
+```bash
+git status
+```
+Si ves `.env` listado para subir, **detente** — ese archivo nunca debe subirse
+(el `.gitignore` ya lo excluye; si aparece es señal de que algo está mal).
+
+---
+
+## 7. Flujo para actualizar la VM con los cambios subidos
+
+```bash
+cd TU_REPOSITORIO              # en la VM
+git pull origin main
+```
+
+Luego, según qué haya cambiado:
+
+| Si cambiaste... | Comando adicional necesario |
+|---|---|
+| Solo código Python (`app/`, `tools/`, etc.) | `docker compose -f docker-compose.dev.yml up -d --build app` |
+| El `Dockerfile` | `docker compose -f docker-compose.dev.yml up -d --build app` |
+| `docker-compose.dev.yml` o `.env` | `docker compose -f docker-compose.dev.yml up -d` (sin `--build`) |
+| Archivos de `nginx/` | `docker compose -f docker-compose.dev.yml up -d nginx` |
+| Un script suelto (ej. `enviar_dominio.py`) | Nada — solo ejecútalo, no necesita rebuild |
+
+Verifica el resultado:
+```bash
+docker compose -f docker-compose.dev.yml ps
+docker compose -f docker-compose.dev.yml logs -f app
+```
+
+---
+
+## 8. Problemas ya resueltos (por si reaparecen)
+
+- **`ModuleNotFoundError: No module named 'uvicorn'`** → falta `PYTHONPATH` en
+  el `Dockerfile`, en la etapa `runtime`. Revisa que exista:
+  ```dockerfile
+  ENV PYTHONPATH="/home/app/.local/lib/python3.12/site-packages" \
+      HOME="/home/app"
+  ```
+
+- **`FATAL: database "app_user" does not exist`** (en logs de postgres) →
+  falta `-d` en el healthcheck. Debe decir:
+  ```yaml
+  test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+  ```
+
+- **`nginx: [emerg] invalid parameter "${ALLOWED_INGEST_IP}"`** → el
+  `entrypoint` del servicio `nginx` en `docker-compose.dev.yml` debe apuntar
+  al script externo, no definir el `envsubst` inline en el YAML:
+  ```yaml
+  entrypoint: ["/bin/sh", "/entrypoint.sh"]
+  ```
+
+- **`curl: (22) ... 404`** al descargar amass en el build → el release de
+  amass usa `.tar.gz`, no `.zip`. Revisa que el `Dockerfile` use
+  `amass_linux_amd64.tar.gz` y `tar -xzf` en vez de `unzip`.
+
+---
+
+## 9. Qué hace el sistema (resumen)
+
+Recibe un dominio por un socket TCP propio (puerto 9000, con token de
+autenticación), lo encola en Redis, y arranca un workflow de Temporal que
+ejecuta: **amass** (subdominios) → **resolver DNS** → **nmap** (puertos) y
+**nuclei** (vulnerabilidades) en paralelo → **filtro** (cruza resultados,
+detecta paneles de login). El resultado queda en Postgres y como JSON en
+`/downloads`. Todo corre detrás de nginx, con la UI de Temporal disponible
+para ver el progreso de cada escaneo.
