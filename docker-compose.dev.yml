@@ -15,12 +15,12 @@ services:
       - "80:80"
       - "9000:9000"
     volumes:
-      - ./nginx/templates/nginx.dev.conf.template:/etc/nginx/templates/nginx.dev.conf.template:ro
+      - ./nginx/templates/nginx.dev.conf.template:/etc/nginx/templates/nginx.conf.template:ro
       - ./nginx/entrypoint.sh:/entrypoint.sh:ro
       - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
     # Punto 9.3: se restringe explícitamente qué variable sustituye envsubst,
     # para no vaciar las variables propias de nginx ($host, $remote_addr, etc.)
-    entrypoint: ["/bin/sh", "-c", "envsubst '${ALLOWED_INGEST_IP}' < /etc/nginx/templates/nginx.dev.conf.template > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'"]
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
     environment:
       ALLOWED_INGEST_IP: ${ALLOWED_INGEST_IP:-127.0.0.1}
     networks:
